@@ -5,7 +5,7 @@
 
 ## Запуск
 ### Docker-Compose
-1. Создайте файл `.env` с токеном для телеграм бота от @BotFather в каталоге рядом с `docker-compose.yml`.
+1. Создайте файл `.env` с токеном для телеграм бота от @BotFather в каталоге рядом с `compose.yml`.
 	```shell
 	TEL_API_TOKEN="TELEGRAM BOT TOKEN FROM @BotFather"
 	# Необязательно: HTTPS-шлюз к Telegram API
@@ -15,7 +15,7 @@
 	```
 2. Запустите docker-compose командой:
 	```shell
-	docker-compose up -d
+	docker compose up -d
 	```
 ## Загрузка
 Отправьте боту ссылку на автора с сайта [stihi.ru](https://stihi.ru) и ждите окончания загрузки.

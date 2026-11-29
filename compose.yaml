@@ -1,5 +1,3 @@
-version: "3"
-
 services:
   stihi-scrap:
     build: src/
@@ -7,4 +5,5 @@ services:
       - TEL_API_TOKEN=${TEL_API_TOKEN}
       - TEL_API_BASE_URL=${TEL_API_BASE_URL:-}
       - TEL_PROXY=${TEL_PROXY:-}
+    network_mode: host
     restart: always
