@@ -8,6 +8,10 @@
 1. Создайте файл `.env` с токеном для телеграм бота от @BotFather в каталоге рядом с `docker-compose.yml`.
 	```shell
 	TEL_API_TOKEN="TELEGRAM BOT TOKEN FROM @BotFather"
+	# Необязательно: HTTPS-шлюз к Telegram API
+	TEL_API_BASE_URL="https://telegram-gateway.example:443"
+	# Либо обычный HTTP/HTTPS/SOCKS-прокси вместо шлюза:
+	# TEL_PROXY="http://proxy.example:8080"
 	```
 2. Запустите docker-compose командой:
 	```shell

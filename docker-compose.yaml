@@ -5,4 +5,6 @@ services:
     build: src/
     environment:
       - TEL_API_TOKEN=${TEL_API_TOKEN}
+      - TEL_API_BASE_URL=${TEL_API_BASE_URL:-}
+      - TEL_PROXY=${TEL_PROXY:-}
     restart: always

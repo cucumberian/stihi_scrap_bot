@@ -1,4 +1,5 @@
 import telebot
+from telebot import apihelper
 from telebot.types import Message
 import requests
 from bs4 import BeautifulSoup
@@ -213,6 +214,14 @@ headers = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.9; rv:45.0) Gecko/20100101 Firefox/45.0"
 }
 API_KEY: str = os.environ["TEL_API_TOKEN"]
+TEL_API_BASE_URL: str = os.environ.get("TEL_API_BASE_URL", "").rstrip("/")
+TEL_PROXY: str = os.environ.get("TEL_PROXY", "").strip()
+
+if TEL_API_BASE_URL:
+    apihelper.API_URL = f"{TEL_API_BASE_URL}/bot{{0}}/{{1}}"
+    apihelper.FILE_URL = f"{TEL_API_BASE_URL}/file/bot{{0}}/{{1}}"
+if TEL_PROXY:
+    apihelper.proxy = {"http": TEL_PROXY, "https": TEL_PROXY}
 
 bot = telebot.TeleBot(token=API_KEY)
 print("bot started")
