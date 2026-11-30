@@ -39,11 +39,15 @@ pub fn parse_author(html: &str) -> Option<String> {
 pub fn parse_poem(html: &str) -> String {
     let document = Html::parse_document(html);
     let selector = Selector::parse("div.text").unwrap();
-    document
+    let mut text: String = document
         .select(&selector)
         .next()
         .map(|element| element.text().collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if text.ends_with("\n\n") {
+        text.pop();
+    }
+    text
 }
 
 pub fn get_books(client: &HttpClient, url: &str) -> Result<Vec<Book>> {
@@ -180,7 +184,8 @@ mod tests {
             <a class="poemlink" href="/poem/0">Poem 0</a>
             <a class="poemlink" href="/poem/1">Poem 1</a>
             <div class="text">First line
-Second line</div>
+Second line
+</div>
         "#;
         assert_eq!(parse_author(html).as_deref(), Some("Author"));
         assert_eq!(
@@ -196,7 +201,14 @@ Second line</div>
                 },
             ]
         );
-        assert_eq!(parse_poem(html), "First line\nSecond line");
+        assert_eq!(parse_poem(html), "First line\nSecond line\n");
+    }
+
+    #[test]
+    fn matches_beautifulsoup_trailing_newline_after_br() {
+        let html = r#"<div class="text">line<br/>
+</div>"#;
+        assert_eq!(parse_poem(html), "line\n");
     }
 
     #[test]

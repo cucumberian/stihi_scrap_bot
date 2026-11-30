@@ -5,7 +5,7 @@ COPY rust/Cargo.toml rust/Cargo.lock ./
 COPY rust/src ./src
 RUN cargo build --release --locked
 
-FROM debian:bookworm-slim
+FROM debian:trixie-slim
 
 ENV RUST_LOG=info \
     BASE_DIR=/tmp

@@ -8,14 +8,27 @@ pub const MAX_LATEX_PASSES: usize = 5;
 
 pub fn escape_latex(input: &str) -> String {
     let mut escaped = String::new();
-    v_latexescape::escape_string(input, &mut escaped);
+    for ch in input.chars() {
+        match ch {
+            '&' => escaped.push_str(r"\&"),
+            '%' => escaped.push_str(r"\%"),
+            '$' => escaped.push_str(r"\$"),
+            '#' => escaped.push_str(r"\#"),
+            '_' => escaped.push_str(r"\_"),
+            '{' => escaped.push_str(r"\{"),
+            '}' => escaped.push_str(r"\}"),
+            '~' => escaped.push_str(r"\textasciitilde{}"),
+            '^' => escaped.push_str(r"\^{}"),
+            '\\' => escaped.push_str(r"\textbackslash{}"),
+            '\n' => escaped.push_str("\\newline%\n"),
+            '-' => escaped.push_str("{-}"),
+            '\u{00a0}' => escaped.push('~'),
+            '[' => escaped.push_str("{[}"),
+            ']' => escaped.push_str("{]}"),
+            _ => escaped.push(ch),
+        }
+    }
     escaped
-        .replace(['’', '‘'], "'")
-        .replace('“', "``")
-        .replace('”', "''")
-        .replace('—', "---")
-        .replace('…', r"\ldots{}")
-        .replace('\u{00a0}', " ")
 }
 
 fn normalize_poem_text(text: &str) -> String {
@@ -47,14 +60,24 @@ pub fn render_latex(poems: &[Poem], author_name: &str, font_size: u8) -> String 
 \setcounter{{tocdepth}}{{4}}%
 \fancypagestyle{{header}}{{%
 \renewcommand{{\headrulewidth}}{{0pt}}%
-\fancyhead{{}}%
-\fancyfoot{{}}%
-\fancyhead[L]{{}}%
-\fancyhead[C]{{}}%
-\fancyhead[R]{{}}%
-\fancyfoot[L]{{}}%
-\fancyfoot[C]{{\thepage}}%
-\fancyfoot[R]{{}}%
+\renewcommand{{\footrulewidth}}{{0pt}}%
+\fancyhead{{%
+}}%
+\fancyfoot{{%
+}}%
+\fancyhead[L]{{%
+}}%
+\fancyhead[C]{{%
+}}%
+\fancyhead[R]{{%
+}}%
+\fancyfoot[L]{{%
+}}%
+\fancyfoot[C]{{%
+\thepage%
+}}%
+\fancyfoot[R]{{%
+}}%
 }}%
 %
 \begin{{document}}%
@@ -83,7 +106,7 @@ pub fn render_latex(poems: &[Poem], author_name: &str, font_size: u8) -> String 
         ));
         poem_written = true;
     }
-    latex.push_str("\\end{document}%\n");
+    latex.push_str("\\end{document}");
     latex
 }
 
@@ -173,9 +196,11 @@ mod tests {
         assert!(escaped.contains(r"\%"));
         assert!(escaped.contains(r"\#"));
         assert!(escaped.contains(r"\textbackslash{}"));
-        assert!(escaped.contains("``Don't''"));
-        assert!(escaped.contains("---"));
-        assert!(escaped.contains(r"\ldots{}"));
+        assert!(escaped.contains("“Don’t” — …"));
+        assert_eq!(
+            escape_latex("a-b\nc\u{00a0}d[e]"),
+            "a{-}b\\newline%\nc~d{[}e{]}"
+        );
     }
 
     #[test]
@@ -184,7 +209,7 @@ mod tests {
             Poem {
                 url: String::new(),
                 title: "Poem 0".into(),
-                poem: "First - poem".into(),
+                poem: "First - poem\nSecond line".into(),
             },
             Poem {
                 url: String::new(),
@@ -203,7 +228,8 @@ mod tests {
         assert!(latex.contains(r"\section*{Poem 0}"));
         assert!(!latex.contains(r"\section*{Empty}"));
         assert!(latex.contains(r"\vspace*{1.5em}"));
-        assert!(latex.contains("First -  poem"));
+        assert!(latex.contains("First {-}  poem"));
+        assert!(latex.contains(r"\newline%"));
         assert!(!latex.contains("lastpage"));
         assert!(
             latex.find(r"\section*{Poem 1}").unwrap() < latex.find(r"\section*{Poem 0}").unwrap()

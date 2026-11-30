@@ -208,17 +208,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "derive-new"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2cdc8d50f426189eef89dac62fabfa0abb27d5cc008f25bf4156a0203325becc"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
-]
-
-[[package]]
 name = "derive_arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1450,7 +1439,6 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "url",
- "v_latexescape",
  "zip",
 ]
 
@@ -1791,24 +1779,6 @@ name = "utf_types"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
-
-[[package]]
-name = "v_escape-base"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be17d1ebd0a2a1acc817577248ebe21bad513adf35b5bad71ab6adfd74a6de35"
-dependencies = [
- "derive-new",
-]
-
-[[package]]
-name = "v_latexescape"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "062e72a0645e2d6742561a1ed9197601729c6aa096c73f0f7abf86055b6135bd"
-dependencies = [
- "v_escape-base",
-]
 
 [[package]]
 name = "valuable"
