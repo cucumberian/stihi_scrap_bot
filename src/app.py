@@ -36,10 +36,12 @@ import numpy as np
 
 import sys
 import traceback
+from collections.abc import Callable
 from werkzeug.utils import secure_filename
 
 URL: str = "https://stihi.ru"
 BASE_DIR: str = "/tmp"
+MAX_POEM_ATTEMPTS: int = 5
 
 
 def make_markdown(poems_dataframe: DataFrame, header: str, author_url: str):
@@ -70,6 +72,35 @@ def send_file(file: str, chat_id: int):
         print(f"cant send file {file}\n", traceback.format_exc())
 
 
+def get_url(
+    url: str,
+    headers: dict[str, str],
+    retries: int = 5,
+    timeout: int = 30,
+) -> requests.Response:
+    for attempt in range(retries):
+        try:
+            response = requests.get(url=url, headers=headers, timeout=timeout)
+            if response.status_code < 500 and response.status_code != 429:
+                return response
+        except requests.RequestException as exc:
+            if attempt == retries - 1:
+                raise
+            print(
+                f"request failed for {url}: {type(exc).__name__}; "
+                f"retry {attempt + 1}/{retries - 1}"
+            )
+        else:
+            if attempt == retries - 1:
+                response.raise_for_status()
+            print(
+                f"request returned HTTP {response.status_code} for {url}; "
+                f"retry {attempt + 1}/{retries - 1}"
+            )
+
+        time.sleep(min(2**attempt, 10) + random.random())
+
+
 def get_books(
     url: str,
     headers: dict[str, str] = {
@@ -79,7 +110,7 @@ def get_books(
     """
     возвращает список элементов класса BeautifulSoup.Tag, которые содержат ссылки на книги
     """
-    html_current = requests.get(url=url, headers=headers).text
+    html_current = get_url(url=url, headers=headers).text
     parsed_current = BeautifulSoup(html_current, "html.parser")
     current_books = parsed_current.find_all(name="a", attrs={"class": "poemlink"})
     return current_books
@@ -90,15 +121,60 @@ def get_poem(
     headers: dict[str, str] = {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.9; rv:45.0) Gecko/20100101 Firefox/45.0"
     },
+    retries: int = 1,
 ):
     """
     Взвращает элемент класса BeautifulSoup.Tag содержащий текст стихотворения
     """
-    html = requests.get(url=url, headers=headers).text
+    html = get_url(url=url, headers=headers, retries=retries).text
     parsed = BeautifulSoup(html, "html.parser")
     poem = parsed.find(name="div", attrs={"class": "text"})
 
     return poem.text if poem else ""
+
+
+def download_poems(
+    poem_urls: list[str],
+    max_attempts: int = MAX_POEM_ATTEMPTS,
+    on_progress: Callable[[int, int, int, int], None] | None = None,
+) -> tuple[list[str], list[dict[str, int | str]]]:
+    poems: list[str] = [""] * len(poem_urls)
+    pending = list(range(len(poem_urls)))
+    attempts = [0] * len(poem_urls)
+    failures: list[dict[str, int | str]] = []
+    successful = 0
+
+    while pending:
+        i = pending.pop(0)
+        attempts[i] += 1
+        print(f"downloading {i}, attempt {attempts[i]}/{max_attempts}")
+        time.sleep(random.random())
+
+        try:
+            poems[i] = get_poem(poem_urls[i])
+        except requests.RequestException as exc:
+            print(traceback.format_exc())
+            if attempts[i] < max_attempts:
+                position = random.randint(1, len(pending)) if pending else 0
+                pending.insert(position, i)
+                print(f"poem {i} queued at position {position}/{len(pending)}")
+            else:
+                failures.append(
+                    {
+                        "index": i,
+                        "attempts": attempts[i],
+                        "error": f"{type(exc).__name__}: {exc}",
+                    }
+                )
+                print(f"poem {i} skipped after {attempts[i]} attempts")
+        else:
+            successful += 1
+
+        completed = len(poem_urls) - len(pending)
+        if on_progress:
+            on_progress(completed, len(poem_urls), successful, len(failures))
+
+    return poems, failures
 
 
 def create_latex_doc(
@@ -253,7 +329,7 @@ def default_mesage(message: Message):
         )
         return
 
-    response = requests.get(url=text, headers=headers)
+    response = get_url(url=text, headers=headers)
 
     # если страницы автора нет - выходим
     if not response.status_code == 200:
@@ -333,30 +409,27 @@ def default_mesage(message: Message):
         columns=["url", "title"],
     )  # формируем таблицу с названиям ипроиведений и ссылкой на них
 
-    poems: list[str] = []
-
     msg_get = bot.send_message(
         chat_id=msg.chat.id, text=f"{0}/{len(df)} произведений получено"
     )
 
     time_countdown = time.time()
 
-    for i in range(len(df)):
-        print(f"downloading {i}")
-        dt = random.random()
-        time.sleep(dt)
-        poem_url: str = str(df.loc[i, "url"])
-        text: str = get_poem(poem_url)
-        poems.append(text)
-
-        # обновляем счётчик примерно каждые 10 секунд
+    def update_progress(completed: int, total: int, successful: int, failed: int):
+        nonlocal time_countdown
         if (time.time() - time_countdown) > 10:
             time_countdown = time.time()
             bot.edit_message_text(
                 chat_id=msg_get.chat.id,
                 message_id=msg_get.message_id,
-                text=f"{i+1}/{len(df)} ({(i+1)/(len(df))*100:3.2f}%) произведений получено",
+                text=(
+                    f"{successful}/{total} получено, {failed} пропущено "
+                    f"({completed / total * 100:3.2f}% обработано)"
+                ),
             )
+
+    poem_urls = [str(url) for url in df["url"]]
+    poems, failures = download_poems(poem_urls, on_progress=update_progress)
     bot.edit_message_text(
         chat_id=msg_get.chat.id,
         message_id=msg_get.message_id,
@@ -364,6 +437,52 @@ def default_mesage(message: Message):
     )
 
     df["poem"] = poems
+
+    if failures:
+        failed_indices = [int(failure["index"]) for failure in failures]
+        log_lines = [
+            f"Дата: {datetime.datetime.now().isoformat(timespec='seconds')}",
+            f"Автор: {author_header}",
+            f"Всего произведений: {len(df)}",
+            f"Успешно: {len(df) - len(failures)}",
+            f"Пропущено после {MAX_POEM_ATTEMPTS} попыток: {len(failures)}",
+            "",
+        ]
+        for failure in failures:
+            i = int(failure["index"])
+            log_lines.extend(
+                [
+                    f"{i}. {df.loc[i, 'title']}",
+                    f"   URL: {df.loc[i, 'url']}",
+                    f"   Попыток: {failure['attempts']}",
+                    f"   Ошибка: {failure['error']}",
+                    "",
+                ]
+            )
+
+        errors_filename = os.path.join(
+            BASE_DIR, f"{'_'.join(author_header.split())}_errors.txt"
+        )
+        with open(errors_filename, "w", encoding="utf-8") as f:
+            f.write("\n".join(log_lines))
+        send_file(file=errors_filename, chat_id=message.chat.id)
+        del_file(file=errors_filename)
+        bot.send_message(
+            chat_id=message.chat.id,
+            text=(
+                f"Пропущено произведений: {len(failures)}. "
+                "Лог ошибок отправлен отдельным файлом."
+            ),
+        )
+
+        df = df.drop(index=failed_indices).reset_index(drop=True)
+
+    if df.empty:
+        bot.send_message(
+            chat_id=message.chat.id,
+            text="Не удалось скачать ни одного произведения.",
+        )
+        return
     poems_filename = os.path.join(BASE_DIR, f"{author_header}.csv")
 
     df.to_csv(poems_filename, index=False)
@@ -432,7 +551,7 @@ def default_mesage(message: Message):
 
     del_file(file=poems_filename)  # удаляю csv файл
     del_file(file=f"{filename}.zip")  # удаляю архив с диска
-    del_file(file=f"{pdf_filename}.zip")  # удаляю pdf
+    del_file(file=f"{pdf_filename}.pdf")  # удаляю pdf
     del_file(file=markdown_file_name)
 
 
