@@ -278,6 +278,49 @@ class PdfGenerationTests(unittest.TestCase):
             self.assertTrue(base.with_suffix(".pdf").read_bytes().startswith(b"%PDF"))
             self.assertFalse(base.with_suffix(".tex").exists())
 
+    def test_repeats_pdflatex_until_toc_stabilizes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "book"
+            document = Mock()
+            document.generate_tex.side_effect = lambda filename: Path(
+                str(filename) + ".tex"
+            ).write_text("tex")
+            toc_versions = iter([b"version 1", b"version 2", b"version 2"])
+
+            def fake_run(command, **kwargs):
+                Path(str(base) + ".toc").write_bytes(next(toc_versions))
+                Path(str(base) + ".pdf").write_bytes(b"%PDF")
+                return SimpleNamespace(returncode=0)
+
+            run = Mock(side_effect=fake_run)
+            with patch.object(app.subprocess, "run", run):
+                app.generate_pdf(document, str(base))
+
+            self.assertEqual(run.call_count, 3)
+            self.assertFalse(base.with_suffix(".toc").exists())
+            self.assertFalse(base.with_suffix(".tex").exists())
+
+    def test_pdf_generation_fails_if_toc_never_stabilizes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory) / "book"
+            document = Mock()
+            document.generate_tex.side_effect = lambda filename: Path(
+                str(filename) + ".tex"
+            ).write_text("tex")
+            counter = iter(range(100))
+
+            def fake_run(command, **kwargs):
+                Path(str(base) + ".toc").write_text(str(next(counter)))
+                return SimpleNamespace(returncode=0)
+
+            run = Mock(side_effect=fake_run)
+            with patch.object(app.subprocess, "run", run):
+                with self.assertRaises(RuntimeError):
+                    app.generate_pdf(document, str(base))
+
+            self.assertEqual(run.call_count, app.MAX_LATEX_PASSES)
+            self.assertFalse(base.with_suffix(".toc").exists())
+
     def test_runs_pdflatex_twice_and_cleans_temporary_files(self):
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory) / "book"

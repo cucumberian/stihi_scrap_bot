@@ -34,6 +34,7 @@ from werkzeug.utils import secure_filename
 URL: str = "https://stihi.ru"
 BASE_DIR: str = "/tmp"
 MAX_POEM_ATTEMPTS: int = 5
+MAX_LATEX_PASSES: int = 5
 SESSION = requests.Session()
 
 
@@ -361,13 +362,27 @@ def generate_pdf(document, filename: str) -> None:
     ]
 
     try:
-        for _ in range(2):
+        previous_toc = None
+        for pass_number in range(1, MAX_LATEX_PASSES + 1):
             subprocess.run(
                 command,
                 cwd=directory,
                 check=True,
                 capture_output=True,
                 text=True,
+            )
+            try:
+                with open(filename + ".toc", "rb") as f:
+                    current_toc = f.read()
+            except FileNotFoundError:
+                current_toc = None
+
+            if pass_number >= 2 and current_toc == previous_toc:
+                break
+            previous_toc = current_toc
+        else:
+            raise RuntimeError(
+                f"LaTeX TOC did not stabilize after {MAX_LATEX_PASSES} passes"
             )
     finally:
         for extension in ("aux", "log", "out", "toc", "fls", "fdb_latexmk", "tex"):
