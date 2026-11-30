@@ -1,10 +1,10 @@
-from python:3.12-slim
+FROM python:3.12-slim
 
-run apt-get update
-run apt-get install texlive-fonts-recommended -y
-run apt-get install texlive-lang-cyrillic -y
-run apt-get install texlive-latex-extra -y
-run apt clean && rm -rf /var/lib/apt/lists/*
+RUN apt-get update
+RUN apt-get install texlive-fonts-recommended -y
+RUN apt-get install texlive-lang-cyrillic -y
+RUN apt-get install texlive-latex-extra -y
+RUN apt clean && rm -rf /var/lib/apt/lists/*
 
 ENV APP_HOME=/usr/src/app
 
@@ -18,4 +18,4 @@ RUN pip3 install --no-cache-dir -r requirements.txt
 
 COPY app.py .
 
-cmd ["python3", "app.py"]
+CMD ["python3", "app.py"]
