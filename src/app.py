@@ -243,6 +243,7 @@ def create_latex_doc(
         documentclass="book",
         fontenc="T1, T2A",
         lmodern=True,
+        page_numbers=False,
     )
     doc.preamble.append(Package(name="babel", options="russian"))
     doc.preamble.append(Package(name="cmap"))
@@ -258,7 +259,6 @@ def create_latex_doc(
 
     doc.preamble.append(Package(name="setspace"))
 
-    doc.preamble.append(Package(name="lastpage"))
     # doc.preamble.append(Package(name='soul'))
     # doc.preamble.append(Package(name='hyperref'))
 

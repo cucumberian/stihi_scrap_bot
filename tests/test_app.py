@@ -225,6 +225,12 @@ class StartAndMainTests(unittest.TestCase):
 
 
 class PdfGenerationTests(unittest.TestCase):
+    def test_document_does_not_require_unused_lastpage_package(self):
+        dataframe = pd.DataFrame([{"title": "Poem", "poem": "Text"}])
+        document = app.create_latex_doc(dataframe, author_name="Author")
+
+        self.assertNotIn("lastpage", document.dumps())
+
     @unittest.skipUnless(shutil.which("pdflatex"), "pdflatex is required")
     def test_creates_real_pdf_from_dataframe(self):
         dataframe = pd.DataFrame(
