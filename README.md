@@ -20,6 +20,11 @@
 ## Загрузка
 Отправьте боту ссылку на автора с сайта [stihi.ru](https://stihi.ru) и ждите окончания загрузки.
 
+## Тесты
+```shell
+.venv/bin/python -m unittest discover -s tests -v
+```
+
 ## Changelog
 __03.09.2024__
 - добавлен вывод в markdown формат

@@ -5,24 +5,16 @@ import requests
 from bs4 import BeautifulSoup
 from urllib.parse import urlparse
 
-import pylatex
 from pylatex import (
     Document,
-    Section,
     Subsection,
     Command,
     Package,
     NewPage,
-    HorizontalSpace,
     Head,
     PageStyle,
-    LineBreak,
     Foot,
-    SmallText,
-    MediumText,
 )
-from pylatex.utils import italic, bold, NoEscape
-from ast import Sub
 
 import re
 import datetime
@@ -30,18 +22,25 @@ import shutil
 import os
 import random
 import time
+import subprocess
 import pandas as pd
 from pandas import DataFrame
-import numpy as np
 
-import sys
 import traceback
+from collections import deque
 from collections.abc import Callable
 from werkzeug.utils import secure_filename
 
 URL: str = "https://stihi.ru"
 BASE_DIR: str = "/tmp"
 MAX_POEM_ATTEMPTS: int = 5
+SESSION = requests.Session()
+
+
+def safe_author_name(value: str) -> str:
+    candidate = secure_filename("_".join(value.split()))
+    candidate = re.sub(r"_+", "_", candidate).strip("_")
+    return candidate or "author"
 
 
 def make_markdown(poems_dataframe: DataFrame, header: str, author_url: str):
@@ -51,6 +50,33 @@ def make_markdown(poems_dataframe: DataFrame, header: str, author_url: str):
         poem_text: str = str(poems_dataframe.loc[i, "poem"])
         md_texts.extend([f"""\n## {title}""", "\n", f"""{poem_text}"""])
     return md_texts
+
+
+def build_error_log(
+    dataframe: DataFrame,
+    author_header: str,
+    failures: list[dict[str, int | str]],
+) -> str:
+    log_lines = [
+        f"Дата: {datetime.datetime.now().isoformat(timespec='seconds')}",
+        f"Автор: {author_header}",
+        f"Всего произведений: {len(dataframe)}",
+        f"Успешно: {len(dataframe) - len(failures)}",
+        f"Пропущено после {MAX_POEM_ATTEMPTS} попыток: {len(failures)}",
+        "",
+    ]
+    for failure in failures:
+        i = int(failure["index"])
+        log_lines.extend(
+            [
+                f"{i}. {dataframe.loc[i, 'title']}",
+                f"   URL: {dataframe.loc[i, 'url']}",
+                f"   Попыток: {failure['attempts']}",
+                f"   Ошибка: {failure['error']}",
+                "",
+            ]
+        )
+    return "\n".join(log_lines)
 
 
 def del_file(file: str):
@@ -80,7 +106,7 @@ def get_url(
 ) -> requests.Response:
     for attempt in range(retries):
         try:
-            response = requests.get(url=url, headers=headers, timeout=timeout)
+            response = SESSION.get(url=url, headers=headers, timeout=timeout)
             if response.status_code < 500 and response.status_code != 429:
                 return response
         except requests.RequestException as exc:
@@ -101,6 +127,11 @@ def get_url(
         time.sleep(min(2**attempt, 10) + random.random())
 
 
+def parse_books(html: str) -> list:
+    parsed = BeautifulSoup(html, "html.parser")
+    return parsed.find_all(name="a", attrs={"class": "poemlink"})
+
+
 def get_books(
     url: str,
     headers: dict[str, str] = {
@@ -110,10 +141,21 @@ def get_books(
     """
     возвращает список элементов класса BeautifulSoup.Tag, которые содержат ссылки на книги
     """
-    html_current = get_url(url=url, headers=headers).text
-    parsed_current = BeautifulSoup(html_current, "html.parser")
-    current_books = parsed_current.find_all(name="a", attrs={"class": "poemlink"})
-    return current_books
+    return parse_books(get_url(url=url, headers=headers).text)
+
+
+def collect_books(author_url: str, first_html: str) -> list:
+    books = parse_books(first_html)
+    current_books = books
+    counter = 0
+
+    while current_books:
+        time.sleep(random.random() / 3)
+        counter += len(current_books)
+        current_books = get_books(f"{author_url}&s={counter}")
+        books.extend(current_books)
+
+    return books
 
 
 def get_poem(
@@ -139,13 +181,13 @@ def download_poems(
     on_progress: Callable[[int, int, int, int], None] | None = None,
 ) -> tuple[list[str], list[dict[str, int | str]]]:
     poems: list[str] = [""] * len(poem_urls)
-    pending = list(range(len(poem_urls)))
+    pending = deque(range(len(poem_urls)))
     attempts = [0] * len(poem_urls)
     failures: list[dict[str, int | str]] = []
     successful = 0
 
     while pending:
-        i = pending.pop(0)
+        i = pending.popleft()
         attempts[i] += 1
         print(f"downloading {i}, attempt {attempts[i]}/{max_attempts}")
         time.sleep(random.random())
@@ -286,6 +328,125 @@ def create_latex_doc(
     return doc
 
 
+def generate_pdf(document, filename: str) -> None:
+    filename = os.path.abspath(filename)
+    directory = os.path.dirname(filename)
+    os.makedirs(directory, exist_ok=True)
+    document.generate_tex(filename)
+    command = [
+        "pdflatex",
+        "-interaction=nonstopmode",
+        "-halt-on-error",
+        filename + ".tex",
+    ]
+
+    try:
+        for _ in range(2):
+            subprocess.run(
+                command,
+                cwd=directory,
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+    finally:
+        for extension in ("aux", "log", "out", "toc", "fls", "fdb_latexmk", "tex"):
+            try:
+                os.remove(f"{filename}.{extension}")
+            except FileNotFoundError:
+                pass
+
+
+def filter_failures(
+    dataframe: DataFrame,
+    author_header: str,
+    failures: list[dict[str, int | str]],
+    chat_id: int,
+) -> DataFrame:
+    if not failures:
+        return dataframe
+
+    failed_indices = [int(failure["index"]) for failure in failures]
+    errors_filename = os.path.join(
+        BASE_DIR, f"{safe_author_name(author_header)}_errors.txt"
+    )
+    with open(errors_filename, "w", encoding="utf-8") as f:
+        f.write(build_error_log(dataframe, author_header, failures))
+    send_file(file=errors_filename, chat_id=chat_id)
+    del_file(file=errors_filename)
+    bot.send_message(
+        chat_id=chat_id,
+        text=(
+            f"Пропущено произведений: {len(failures)}. "
+            "Лог ошибок отправлен отдельным файлом."
+        ),
+    )
+    return dataframe.drop(index=failed_indices).reset_index(drop=True)
+
+
+def export_author_files(
+    dataframe: DataFrame,
+    author_header: str,
+    author_url: str,
+    chat_id: int,
+    progress_message,
+) -> None:
+    file_base = safe_author_name(author_header)
+    poems_filename = os.path.join(BASE_DIR, f"{file_base}.csv")
+    dataframe.to_csv(poems_filename, index=False)
+    send_file(file=poems_filename, chat_id=chat_id)
+
+    markdown_file_name = os.path.join(BASE_DIR, f"{file_base}.md")
+    with open(markdown_file_name, "w", encoding="utf-8") as f:
+        f.writelines(make_markdown(dataframe, header=author_header, author_url=author_url))
+    send_file(file=markdown_file_name, chat_id=chat_id)
+
+    directory = os.path.join(BASE_DIR, file_base)
+    os.makedirs(name=directory, exist_ok=True)
+    for i, row in enumerate(dataframe.itertuples(index=False)):
+        title = secure_filename(str(row.title)) or str(i)
+        with open(
+            os.path.join(directory, f"{i}_{title}.txt"),
+            mode="wt",
+            encoding="utf-8",
+        ) as f:
+            f.write(str(row.poem))
+
+    filename = os.path.join(BASE_DIR, file_base)
+    try:
+        shutil.make_archive(filename, "zip", directory)
+        shutil.rmtree(directory)
+    except Exception as exc:
+        print(f"cant create archive {filename} or delete {directory}: {exc}")
+
+    bot.edit_message_text(
+        chat_id=progress_message.chat.id,
+        message_id=progress_message.message_id,
+        text="Генерирую pdf",
+    )
+    pdf_filename = os.path.join(BASE_DIR, file_base)
+    doc = create_latex_doc(dataframe=dataframe, author_name=author_header, font_size=10)
+    try:
+        generate_pdf(doc, pdf_filename)
+    except Exception:
+        print("Exception during pdf generation: \n", traceback.format_exc())
+        for path in (poems_filename, markdown_file_name, f"{filename}.zip"):
+            if os.path.exists(path):
+                del_file(path)
+        bot.send_message(
+            chat_id=chat_id,
+            text="Не удалось сгенерировать PDF. Остальные файлы уже отправлены.",
+        )
+        return
+
+    send_file(file=f"{pdf_filename}.pdf", chat_id=chat_id)
+    send_file(file=f"{filename}.zip", chat_id=chat_id)
+    del_file(file=poems_filename)
+    del_file(file=f"{filename}.zip")
+    del_file(file=f"{pdf_filename}.pdf")
+    del_file(file=markdown_file_name)
+
+
 headers = {
     "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.9; rv:45.0) Gecko/20100101 Firefox/45.0"
 }
@@ -308,7 +469,7 @@ def start(message: Message):
     bot.send_message(
         chat_id=message.chat.id,
         text="Бот качает стихи авторов с сайта stihi.ru\nПришлите боту ссылку на автора вида <code>https://stihi.ru/avtor/автор</code>"
-        + "\nИли пришлите боту Excel или CSV файл со столбцами 'title' и 'poem', чтобы бот сгенерировал книжку в pdf.",
+        + "\nИли пришлите боту CSV файл со столбцами 'title' и 'poem', чтобы бот сгенерировал книжку в pdf.",
         parse_mode="html",
     )
 
@@ -368,22 +529,7 @@ def default_mesage(message: Message):
         parse_mode="HTML",
     )
 
-    # качаем список произведений
-    books: list = []
-    current_books = get_books(url=author_url)  # книги со страницы автора
-    books.extend(current_books)
-
-    # если на титульной странице автора были книги, то изменяем номер страицы и пробуем скачать книги с нее
-    counter = 0  # число книг
-    while len(current_books) > 0:
-        dt = random.random()
-        time.sleep(dt / 3)
-        counter += len(current_books)
-        url_current = f"{author_url}&s={counter}"
-        current_books = get_books(url_current)
-        books.extend(current_books)
-        # print(f"{url_current}, links={len(current_books)}")
-    # print(f"{len(books) = }")
+    books = collect_books(author_url, html)
 
     bot.edit_message_text(
         chat_id=msg.chat.id,
@@ -401,8 +547,6 @@ def default_mesage(message: Message):
             parse_mode="HTML",
         )
         return
-
-    data = np.array(books)  # помещаем все ссылки на книги в нп массив
 
     df = pd.DataFrame(
         data=[(f"{URL}{i.get('href')}", i.text) for i in books],
@@ -437,45 +581,7 @@ def default_mesage(message: Message):
     )
 
     df["poem"] = poems
-
-    if failures:
-        failed_indices = [int(failure["index"]) for failure in failures]
-        log_lines = [
-            f"Дата: {datetime.datetime.now().isoformat(timespec='seconds')}",
-            f"Автор: {author_header}",
-            f"Всего произведений: {len(df)}",
-            f"Успешно: {len(df) - len(failures)}",
-            f"Пропущено после {MAX_POEM_ATTEMPTS} попыток: {len(failures)}",
-            "",
-        ]
-        for failure in failures:
-            i = int(failure["index"])
-            log_lines.extend(
-                [
-                    f"{i}. {df.loc[i, 'title']}",
-                    f"   URL: {df.loc[i, 'url']}",
-                    f"   Попыток: {failure['attempts']}",
-                    f"   Ошибка: {failure['error']}",
-                    "",
-                ]
-            )
-
-        errors_filename = os.path.join(
-            BASE_DIR, f"{'_'.join(author_header.split())}_errors.txt"
-        )
-        with open(errors_filename, "w", encoding="utf-8") as f:
-            f.write("\n".join(log_lines))
-        send_file(file=errors_filename, chat_id=message.chat.id)
-        del_file(file=errors_filename)
-        bot.send_message(
-            chat_id=message.chat.id,
-            text=(
-                f"Пропущено произведений: {len(failures)}. "
-                "Лог ошибок отправлен отдельным файлом."
-            ),
-        )
-
-        df = df.drop(index=failed_indices).reset_index(drop=True)
+    df = filter_failures(df, author_header, failures, message.chat.id)
 
     if df.empty:
         bot.send_message(
@@ -483,83 +589,21 @@ def default_mesage(message: Message):
             text="Не удалось скачать ни одного произведения.",
         )
         return
-    poems_filename = os.path.join(BASE_DIR, f"{author_header}.csv")
 
-    df.to_csv(poems_filename, index=False)
-    send_file(file=poems_filename, chat_id=message.chat.id)  # отправляю csv файл
-
-    markdown_file_name = os.path.join(BASE_DIR, f"{author_header}.md")
-    with open(markdown_file_name, "w") as f:
-        f.writelines(
-            make_markdown(
-                df,
-                header=author_header,
-                author_url=author_url,
-            )
-        )
-    send_file(file=markdown_file_name, chat_id=message.chat.id)
-
-    directory = os.path.join(BASE_DIR, f"./{author_header}")
-    os.makedirs(name=directory, exist_ok=True)
-
-    for i in range(len(df)):
-        title = str(df.loc[i, "title"])
-        text_data = str(df.loc[i, "poem"])
-        with open(
-            file=os.path.join(BASE_DIR, f"./{author_header}/{i}_{title}.txt"),
-            mode="wt",
-            encoding="utf8",
-        ) as f:
-            f.write(text_data)
-
-    filename = os.path.join(BASE_DIR, "_".join(author_header.split()))
-    format = "zip"
-
-    # создаю архив из директории и удаляю директорию
-    try:
-        shutil.make_archive(filename, format, directory)
-        shutil.rmtree(directory)
-    except Exception as e:
-        print(
-            f"Exception: cant create arcive {filename} or delete directory {directory}\n {str(e)}"
-        )
-    author_name: str = author_header
-    author_title: str = "Стихи"
-
-    # генареция через латекс pdf
-    bot.edit_message_text(
-        chat_id=msg_get.chat.id, message_id=msg_get.message_id, text="Генерирую pdf"
+    export_author_files(
+        df,
+        author_header,
+        author_url,
+        message.chat.id,
+        msg_get,
     )
-    print(f"start generate pdf for {author_name} {author_title}")
-    print("генерация pdf")
-    pdf_filename = os.path.join(BASE_DIR, "_".join(author_name.split()))
-
-    # не знаю почему, но правильно оглавление получается с 4й попытке
-    for i in range(5):
-        time.sleep(1)
-        doc = create_latex_doc(dataframe=df, author_name=author_name, font_size=10)
-
-        try:
-            doc.generate_pdf(pdf_filename, clean=True)
-        except Exception:
-            print("Exception during pdf generation: \n", traceback.format_exc())
-
-    time.sleep(1)
-    send_file(file=f"{pdf_filename}.pdf", chat_id=message.chat.id)  # отправка pdf
-    # отправляю архив в телеграм
-    send_file(file=f"{filename}.zip", chat_id=message.chat.id)
-
-    del_file(file=poems_filename)  # удаляю csv файл
-    del_file(file=f"{filename}.zip")  # удаляю архив с диска
-    del_file(file=f"{pdf_filename}.pdf")  # удаляю pdf
-    del_file(file=markdown_file_name)
 
 
 @bot.message_handler(content_types=["document"])
 def get_document(message: Message):
     if message.document is None:
         return
-    allowed_types = ["text/csv", "application/vnd.ms-excel"]
+    allowed_types = ["text/csv"]
     file_id = message.document.file_id
     file_name = message.document.file_name
     file_type = message.document.mime_type
@@ -572,7 +616,7 @@ def get_document(message: Message):
     if not allowed:
         bot.reply_to(
             message=message,
-            text=f"файл <b>{file_name}</b> не является <code>CSV или EXCEL файлом</code>.\n Пришлите пожалуйста файл, который отправлял вам бот.",
+            text=f"файл <b>{file_name}</b> не является <code>CSV файлом</code>.\n Пришлите пожалуйста файл, который отправлял вам бот.",
             parse_mode="HTML",
         )
         return
@@ -590,6 +634,7 @@ def get_document(message: Message):
             df: DataFrame = pd.read_csv(secure_file_name)
 
     except Exception:
+        del_file(file=secure_file_name)
         bot.reply_to(
             message=message,
             text=f"не удалось преобразовать <code>{secure_file_name}</code>-файл в DataFrame объект.\nПопробуйте другой файл.",
@@ -603,43 +648,37 @@ def get_document(message: Message):
 
     del_file(file=secure_file_name)  # удаляю файл
 
-    markdown_file_name = os.path.join(
-        BASE_DIR, "_".join(purename.lower().split()) + ".md"
-    )
+    author_name = " ".join(part.capitalize() for part in purename.split())
+    file_base = safe_author_name(purename).lower()
+    markdown_file_name = os.path.join(BASE_DIR, f"{file_base}.md")
     markdown_strings = make_markdown(
-        poems_dataframe=df, header=secure_file_name, author_url=""
+        poems_dataframe=df, header=author_name, author_url=""
     )
-    with open(markdown_file_name, "w") as f:
+    with open(markdown_file_name, "w", encoding="utf-8") as f:
         f.writelines(markdown_strings)
     send_file(markdown_file_name, message.chat.id)
 
-    author_name = os.path.join(
-        BASE_DIR, " ".join([i.capitalize() for i in purename.split(" ")])
-    )
-    pdf_filename = os.path.join(BASE_DIR, "_".join(author_name.casefold().split()))
+    pdf_filename = os.path.join(BASE_DIR, file_base)
     print(f"\n{author_name = }, {pdf_filename = }\n")
 
-    # я не знаю почему, но правиьное оглавление формируется тоько на 4ю попытку
-    for _ in range(5):
-        time.sleep(1)
-        doc = create_latex_doc(dataframe=df, author_name=author_name, font_size=10)
+    doc = create_latex_doc(dataframe=df, author_name=author_name, font_size=10)
+    try:
+        generate_pdf(doc, pdf_filename)
+    except Exception:
+        print("Exception during pdf generation: \n", traceback.format_exc())
+        del_file(file=markdown_file_name)
+        bot.reply_to(
+            message=message,
+            text=f"Не удалось сконвертировать файл <code>{file_name}</code> в <code>pdf</code>",
+            parse_mode="HTML",
+        )
+        return
 
-        try:
-            doc.generate_pdf(pdf_filename, clean=True)
-        except Exception:
-            print("Exception during pdf generation: \n", traceback.format_exc())
-            bot.reply_to(
-                message=message,
-                text=f"Не удалось сконвертировать файл <code>{file_name}<code> в <code>pdf</code>",
-                parse_mode='HTML"',
-            )
-            return
-
-    time.sleep(1)
     pdf_fullname = f"{pdf_filename}.pdf"  # pdf имя файла для отправки
     send_file(file=pdf_fullname, chat_id=message.chat.id)
     time.sleep(0.2)
     del_file(file=pdf_fullname)  # удаляю отправленный pdf
+    del_file(file=markdown_file_name)
 
 
 def main():
