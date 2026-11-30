@@ -1,9 +1,14 @@
 services:
   stihi-scrap:
-    build: src/
+    build:
+      context: .
+      dockerfile: Dockerfile
     environment:
       - TEL_API_TOKEN=${TEL_API_TOKEN}
       - TEL_API_BASE_URL=${TEL_API_BASE_URL:-}
       - TEL_PROXY=${TEL_PROXY:-}
+      - POEM_DELAY_MAX=${POEM_DELAY_MAX:-1}
+      - PAGE_PAUSE_MAX=${PAGE_PAUSE_MAX:-1}
+      - RUST_LOG=${RUST_LOG:-info}
     network_mode: host
     restart: always

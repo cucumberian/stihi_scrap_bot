@@ -4,3 +4,4 @@ __pycache__/
 venv/
 .metrics/
 target/
+rust/target/
