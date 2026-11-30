@@ -1,3 +1,4 @@
+import csv
 import io
 import os
 import shutil
@@ -12,7 +13,6 @@ os.environ["TEL_API_TOKEN"] = "123456789:" + "A" * 35
 os.environ.pop("TEL_API_BASE_URL", None)
 os.environ.pop("TEL_PROXY", None)
 
-import pandas as pd
 import requests
 from src import app
 
@@ -50,6 +50,37 @@ class FakeDoc:
         Path(str(filename) + ".tex").write_text("tex")
 
 
+class CsvTests(unittest.TestCase):
+    def test_write_and_read_roundtrip(self):
+        poems = [
+            app.Poem("https://stihi.ru/0", "Poem 0", "Text 0"),
+            app.Poem("https://stihi.ru/1", "Poem 1", "Text 1"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "poems.csv"
+            app.write_poems_csv(poems, str(path))
+            result = app.read_poems_csv(str(path))
+
+        self.assertEqual(result, poems)
+
+    def test_read_accepts_utf8_bom_and_optional_url(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "poems.csv"
+            path.write_text("\ufefftitle,poem\nPoem,Text\n", encoding="utf-8")
+
+            result = app.read_poems_csv(str(path))
+
+        self.assertEqual(result, [app.Poem("", "Poem", "Text")])
+
+    def test_read_rejects_missing_required_columns(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "poems.csv"
+            path.write_text("title\nPoem\n", encoding="utf-8")
+
+            with self.assertRaises(ValueError):
+                app.read_poems_csv(str(path))
+
+
 class FileNameTests(unittest.TestCase):
     def test_author_name_is_sanitized_for_filesystem_paths(self):
         self.assertEqual(app.safe_author_name("../Escape / Name"), "Escape_Name")
@@ -77,17 +108,15 @@ class CollectBooksTests(unittest.TestCase):
 
 class ErrorLogTests(unittest.TestCase):
     def test_builds_readable_error_log(self):
-        dataframe = pd.DataFrame(
-            [
-                {"url": "https://stihi.ru/poem/0", "title": "Poem 0"},
-                {"url": "https://stihi.ru/poem/1", "title": "Poem 1"},
-            ]
-        )
+        poems = [
+            app.Poem("https://stihi.ru/poem/0", "Poem 0"),
+            app.Poem("https://stihi.ru/poem/1", "Poem 1"),
+        ]
         failures = [
             {"index": 1, "attempts": 5, "error": "SSLError: EOF"},
         ]
 
-        log = app.build_error_log(dataframe, "Test Author", failures)
+        log = app.build_error_log(poems, "Test Author", failures)
 
         self.assertIn("Автор: Test Author", log)
         self.assertIn("Всего произведений: 2", log)
@@ -226,25 +255,22 @@ class StartAndMainTests(unittest.TestCase):
 
 class PdfGenerationTests(unittest.TestCase):
     def test_document_does_not_require_unused_lastpage_package(self):
-        dataframe = pd.DataFrame([{"title": "Poem", "poem": "Text"}])
-        document = app.create_latex_doc(dataframe, author_name="Author")
+        poems = [app.Poem("", "Poem", "Text")]
+        document = app.create_latex_doc(poems, author_name="Author")
 
         self.assertNotIn("lastpage", document.dumps())
 
     @unittest.skipUnless(shutil.which("pdflatex"), "pdflatex is required")
-    def test_creates_real_pdf_from_dataframe(self):
-        dataframe = pd.DataFrame(
-            [
-                {"title": "Poem 0", "poem": "First poem"},
-                {"title": "Poem 1", "poem": "Second poem"},
-                {"title": "Empty", "poem": ""},
-                {"title": "Missing", "poem": None},
-            ]
-        )
+    def test_creates_real_pdf_from_poems(self):
+        poems = [
+            app.Poem("", "Poem 0", "First poem"),
+            app.Poem("", "Poem 1", "Second poem"),
+            app.Poem("", "Empty", ""),
+        ]
         with tempfile.TemporaryDirectory() as directory:
             base = Path(directory) / "book"
             document = app.create_latex_doc(
-                dataframe, author_name="Test Author", font_size=10
+                poems, author_name="Test Author", font_size=10
             )
             app.generate_pdf(document, str(base))
 
@@ -302,18 +328,16 @@ class FailureAndExportTests(unittest.TestCase):
         self.sent_files[path.name] = path.read_bytes()
 
     def test_filters_failed_rows_and_sends_error_log(self):
-        dataframe = pd.DataFrame(
-            [
-                {"url": "https://stihi.ru/0", "title": "Poem 0", "poem": "Text 0"},
-                {"url": "https://stihi.ru/1", "title": "Poem 1", "poem": ""},
-                {"url": "https://stihi.ru/2", "title": "Poem 2", "poem": "Text 2"},
-            ]
-        )
+        poems = [
+            app.Poem("https://stihi.ru/0", "Poem 0", "Text 0"),
+            app.Poem("https://stihi.ru/1", "Poem 1", ""),
+            app.Poem("https://stihi.ru/2", "Poem 2", "Text 2"),
+        ]
         failures = [{"index": 1, "attempts": 5, "error": "SSLError: EOF"}]
 
-        result = app.filter_failures(dataframe, "Test Author", failures, 123)
+        result = app.filter_failures(poems, "Test Author", failures, 123)
 
-        self.assertEqual(result["title"].tolist(), ["Poem 0", "Poem 2"])
+        self.assertEqual([poem.title for poem in result], ["Poem 0", "Poem 2"])
         error_log = next(
             content
             for name, content in self.sent_files.items()
@@ -323,9 +347,7 @@ class FailureAndExportTests(unittest.TestCase):
         self.assertIn("SSLError: EOF", error_log)
 
     def test_pdf_failure_sends_notification(self):
-        dataframe = pd.DataFrame(
-            [{"url": "https://stihi.ru/0", "title": "Poem 0", "poem": "Text 0"}]
-        )
+        poems = [app.Poem("https://stihi.ru/0", "Poem 0", "Text 0")]
         progress_message = SimpleNamespace(
             chat=SimpleNamespace(id=123), message_id=456
         )
@@ -339,7 +361,7 @@ class FailureAndExportTests(unittest.TestCase):
             ),
         ):
             app.export_author_files(
-                dataframe,
+                poems,
                 "Test Author",
                 "https://stihi.ru/avtor/test",
                 123,
@@ -471,6 +493,11 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(document.generate_tex_calls, 1)
         self.assertIn("Test_Author.csv", self.sent_files)
         self.assertIn("Test_Author.pdf", self.sent_files)
+        rows = list(
+            csv.DictReader(io.StringIO(self.sent_files["Test_Author.csv"].decode("utf-8")))
+        )
+        self.assertEqual([row["title"] for row in rows], ["Poem 0", "Poem 1"])
+        self.assertEqual([row["poem"] for row in rows], ["Text 0", "Text 1"])
 
     def test_csv_document_generates_pdf_once(self):
         self._patch_common()

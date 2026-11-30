@@ -16,6 +16,7 @@ from pylatex import (
     Foot,
 )
 
+import csv
 import re
 import datetime
 import shutil
@@ -23,12 +24,11 @@ import os
 import random
 import time
 import subprocess
-import pandas as pd
-from pandas import DataFrame
 
 import traceback
 from collections import deque
 from collections.abc import Callable
+from dataclasses import dataclass
 from werkzeug.utils import secure_filename
 
 URL: str = "https://stihi.ru"
@@ -37,31 +37,61 @@ MAX_POEM_ATTEMPTS: int = 5
 SESSION = requests.Session()
 
 
+@dataclass
+class Poem:
+    url: str
+    title: str
+    poem: str = ""
+
+
+def read_poems_csv(path: str) -> list[Poem]:
+    with open(path, newline="", encoding="utf-8-sig") as f:
+        reader = csv.DictReader(f)
+        if not reader.fieldnames or not {"title", "poem"}.issubset(reader.fieldnames):
+            raise ValueError("CSV must contain title and poem columns")
+        return [
+            Poem(
+                url=row.get("url") or "",
+                title=row.get("title") or "",
+                poem=row.get("poem") or "",
+            )
+            for row in reader
+        ]
+
+
+def write_poems_csv(poems: list[Poem], path: str) -> None:
+    with open(path, "w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=["url", "title", "poem"])
+        writer.writeheader()
+        writer.writerows(
+            {"url": poem.url, "title": poem.title, "poem": poem.poem}
+            for poem in poems
+        )
+
+
 def safe_author_name(value: str) -> str:
     candidate = secure_filename("_".join(value.split()))
     candidate = re.sub(r"_+", "_", candidate).strip("_")
     return candidate or "author"
 
 
-def make_markdown(poems_dataframe: DataFrame, header: str, author_url: str):
+def make_markdown(poems: list[Poem], header: str, author_url: str):
     md_texts: list[str] = [f"# {header}", f"\n{author_url}\n"]
-    for i in range(len(poems_dataframe)):
-        title: str = str(poems_dataframe.loc[i, "title"])
-        poem_text: str = str(poems_dataframe.loc[i, "poem"])
-        md_texts.extend([f"""\n## {title}""", "\n", f"""{poem_text}"""])
+    for poem in poems:
+        md_texts.extend([f"\n## {poem.title}", "\n", poem.poem])
     return md_texts
 
 
 def build_error_log(
-    dataframe: DataFrame,
+    poems: list[Poem],
     author_header: str,
     failures: list[dict[str, int | str]],
 ) -> str:
     log_lines = [
         f"Дата: {datetime.datetime.now().isoformat(timespec='seconds')}",
         f"Автор: {author_header}",
-        f"Всего произведений: {len(dataframe)}",
-        f"Успешно: {len(dataframe) - len(failures)}",
+        f"Всего произведений: {len(poems)}",
+        f"Успешно: {len(poems) - len(failures)}",
         f"Пропущено после {MAX_POEM_ATTEMPTS} попыток: {len(failures)}",
         "",
     ]
@@ -69,8 +99,8 @@ def build_error_log(
         i = int(failure["index"])
         log_lines.extend(
             [
-                f"{i}. {dataframe.loc[i, 'title']}",
-                f"   URL: {dataframe.loc[i, 'url']}",
+                f"{i}. {poems[i].title}",
+                f"   URL: {poems[i].url}",
                 f"   Попыток: {failure['attempts']}",
                 f"   Ошибка: {failure['error']}",
                 "",
@@ -220,7 +250,7 @@ def download_poems(
 
 
 def create_latex_doc(
-    dataframe: pd.DataFrame,
+    poems: list[Poem],
     author_name: str = "",
     author_title: str = "",
     font_size: int = 10,
@@ -307,23 +337,13 @@ def create_latex_doc(
     # doc.append(NewPage())
 
     print("цикл по произведениям...")
-    N = len(dataframe)
-    for i in range(N):
-        poem_title: str = dataframe["title"][N - i - 1]
-        poem: str = dataframe["poem"][N - i - 1]
-
-        # skip empty
-        if not isinstance(poem, str):
-            # print(i, poem)
+    for poem in reversed(poems):
+        if not poem.poem:
             continue
-        # skip empty
-        if not len(poem):
-            continue
-        poem_text = poem.strip()
         poem_text = re.sub(
-            "-", "- ", poem_text
+            "-", "- ", poem.poem.strip()
         )  # добавляю пробелы после - чтобы не было ошибок
-        add_poem(poem_title, poem_text)
+        add_poem(poem.title, poem_text)
 
     return doc
 
@@ -358,20 +378,20 @@ def generate_pdf(document, filename: str) -> None:
 
 
 def filter_failures(
-    dataframe: DataFrame,
+    poems: list[Poem],
     author_header: str,
     failures: list[dict[str, int | str]],
     chat_id: int,
-) -> DataFrame:
+) -> list[Poem]:
     if not failures:
-        return dataframe
+        return poems
 
-    failed_indices = [int(failure["index"]) for failure in failures]
+    failed_indices = {int(failure["index"]) for failure in failures}
     errors_filename = os.path.join(
         BASE_DIR, f"{safe_author_name(author_header)}_errors.txt"
     )
     with open(errors_filename, "w", encoding="utf-8") as f:
-        f.write(build_error_log(dataframe, author_header, failures))
+        f.write(build_error_log(poems, author_header, failures))
     send_file(file=errors_filename, chat_id=chat_id)
     del_file(file=errors_filename)
     bot.send_message(
@@ -381,11 +401,11 @@ def filter_failures(
             "Лог ошибок отправлен отдельным файлом."
         ),
     )
-    return dataframe.drop(index=failed_indices).reset_index(drop=True)
+    return [poem for i, poem in enumerate(poems) if i not in failed_indices]
 
 
 def export_author_files(
-    dataframe: DataFrame,
+    poems: list[Poem],
     author_header: str,
     author_url: str,
     chat_id: int,
@@ -393,24 +413,24 @@ def export_author_files(
 ) -> None:
     file_base = safe_author_name(author_header)
     poems_filename = os.path.join(BASE_DIR, f"{file_base}.csv")
-    dataframe.to_csv(poems_filename, index=False)
+    write_poems_csv(poems, poems_filename)
     send_file(file=poems_filename, chat_id=chat_id)
 
     markdown_file_name = os.path.join(BASE_DIR, f"{file_base}.md")
     with open(markdown_file_name, "w", encoding="utf-8") as f:
-        f.writelines(make_markdown(dataframe, header=author_header, author_url=author_url))
+        f.writelines(make_markdown(poems, header=author_header, author_url=author_url))
     send_file(file=markdown_file_name, chat_id=chat_id)
 
     directory = os.path.join(BASE_DIR, file_base)
     os.makedirs(name=directory, exist_ok=True)
-    for i, row in enumerate(dataframe.itertuples(index=False)):
-        title = secure_filename(str(row.title)) or str(i)
+    for i, poem in enumerate(poems):
+        title = secure_filename(poem.title) or str(i)
         with open(
             os.path.join(directory, f"{i}_{title}.txt"),
             mode="wt",
             encoding="utf-8",
         ) as f:
-            f.write(str(row.poem))
+            f.write(poem.poem)
 
     filename = os.path.join(BASE_DIR, file_base)
     try:
@@ -425,7 +445,7 @@ def export_author_files(
         text="Генерирую pdf",
     )
     pdf_filename = os.path.join(BASE_DIR, file_base)
-    doc = create_latex_doc(dataframe=dataframe, author_name=author_header, font_size=10)
+    doc = create_latex_doc(poems=poems, author_name=author_header, font_size=10)
     try:
         generate_pdf(doc, pdf_filename)
     except Exception:
@@ -548,13 +568,13 @@ def default_mesage(message: Message):
         )
         return
 
-    df = pd.DataFrame(
-        data=[(f"{URL}{i.get('href')}", i.text) for i in books],
-        columns=["url", "title"],
-    )  # формируем таблицу с названиям ипроиведений и ссылкой на них
+    book_rows = [
+        Poem(url=f"{URL}{book.get('href')}", title=book.text)
+        for book in books
+    ]
 
     msg_get = bot.send_message(
-        chat_id=msg.chat.id, text=f"{0}/{len(df)} произведений получено"
+        chat_id=msg.chat.id, text=f"{0}/{len(book_rows)} произведений получено"
     )
 
     time_countdown = time.time()
@@ -572,18 +592,23 @@ def default_mesage(message: Message):
                 ),
             )
 
-    poem_urls = [str(url) for url in df["url"]]
-    poems, failures = download_poems(poem_urls, on_progress=update_progress)
+    poem_urls = [poem.url for poem in book_rows]
+    downloaded_texts, failures = download_poems(
+        poem_urls, on_progress=update_progress
+    )
     bot.edit_message_text(
         chat_id=msg_get.chat.id,
         message_id=msg_get.message_id,
         text="Загрузка завершена.",
     )
 
-    df["poem"] = poems
-    df = filter_failures(df, author_header, failures, message.chat.id)
+    poems = [
+        Poem(url=row.url, title=row.title, poem=text)
+        for row, text in zip(book_rows, downloaded_texts)
+    ]
+    poems = filter_failures(poems, author_header, failures, message.chat.id)
 
-    if df.empty:
+    if not poems:
         bot.send_message(
             chat_id=message.chat.id,
             text="Не удалось скачать ни одного произведения.",
@@ -591,7 +616,7 @@ def default_mesage(message: Message):
         return
 
     export_author_files(
-        df,
+        poems,
         author_header,
         author_url,
         message.chat.id,
@@ -630,30 +655,25 @@ def get_document(message: Message):
         f.write(downloaded_file)
 
     try:
-        if file_type == "text/csv":
-            df: DataFrame = pd.read_csv(secure_file_name)
-
+        poems = read_poems_csv(secure_file_name)
     except Exception:
         del_file(file=secure_file_name)
         bot.reply_to(
             message=message,
-            text=f"не удалось преобразовать <code>{secure_file_name}</code>-файл в DataFrame объект.\nПопробуйте другой файл.",
+            text=f"не удалось преобразовать <code>{secure_file_name}</code>-файл в список произведений.\nПопробуйте другой файл.",
             parse_mode="HTML",
         )
         print(traceback.format_exc())
         return
 
-    print(df.head(3))
-    print(df.columns)
+    print(f"Загружено произведений: {len(poems)}")
 
     del_file(file=secure_file_name)  # удаляю файл
 
     author_name = " ".join(part.capitalize() for part in purename.split())
     file_base = safe_author_name(purename).lower()
     markdown_file_name = os.path.join(BASE_DIR, f"{file_base}.md")
-    markdown_strings = make_markdown(
-        poems_dataframe=df, header=author_name, author_url=""
-    )
+    markdown_strings = make_markdown(poems, header=author_name, author_url="")
     with open(markdown_file_name, "w", encoding="utf-8") as f:
         f.writelines(markdown_strings)
     send_file(markdown_file_name, message.chat.id)
@@ -661,7 +681,7 @@ def get_document(message: Message):
     pdf_filename = os.path.join(BASE_DIR, file_base)
     print(f"\n{author_name = }, {pdf_filename = }\n")
 
-    doc = create_latex_doc(dataframe=df, author_name=author_name, font_size=10)
+    doc = create_latex_doc(poems=poems, author_name=author_name, font_size=10)
     try:
         generate_pdf(doc, pdf_filename)
     except Exception:

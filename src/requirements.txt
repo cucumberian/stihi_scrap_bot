@@ -4,6 +4,4 @@ PySocks
 urllib3
 pytelegrambotapi
 pylatex
-numpy
-pandas
 werkzeug
