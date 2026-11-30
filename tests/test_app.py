@@ -53,8 +53,8 @@ class FakeDoc:
 class CsvTests(unittest.TestCase):
     def test_write_and_read_roundtrip(self):
         poems = [
-            app.Poem("https://stihi.ru/0", "Poem 0", "Text 0"),
-            app.Poem("https://stihi.ru/1", "Poem 1", "Text 1"),
+            app.Poem("https://stihi.ru/0", "Poem 0", "Text 0", date="27.11.2026"),
+            app.Poem("https://stihi.ru/1", "Poem 1", "Text 1", date="28.11.2026"),
         ]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "poems.csv"
@@ -104,6 +104,35 @@ class CollectBooksTests(unittest.TestCase):
             get_books.call_args_list,
             [call(author_url + "&s=2"), call(author_url + "&s=3")],
         )
+
+
+class DateExtractionTests(unittest.TestCase):
+    def test_extracts_date_from_book_metadata(self):
+        html = (
+            '<a class="poemlink" href="/2026/11/27/8713">Poem</a> '
+            '<small>- авторская песня, 27.11.2026 21:46</small>'
+        )
+        book = app.parse_books(html)[0]
+
+        self.assertEqual(app.extract_book_date(book), "27.11.2026")
+
+    def test_missing_or_invalid_date_returns_empty_string(self):
+        without_date = app.parse_books('<a class="poemlink" href="/poem">Poem</a>')[0]
+        invalid_date = app.parse_books(
+            '<a class="poemlink" href="/poem">Poem</a> <small>- без даты</small>'
+        )[0]
+
+        self.assertEqual(app.extract_book_date(without_date), "")
+        self.assertEqual(app.extract_book_date(invalid_date), "")
+
+
+class MarkdownTests(unittest.TestCase):
+    def test_date_is_rendered_as_a_modest_line_under_title(self):
+        poems = [app.Poem("", "Poem", "Text", date="27.11.2026")]
+
+        markdown = "".join(app.make_markdown(poems, "Author", ""))
+
+        self.assertIn("## Poem\n\n*27.11.2026*\n\nText", markdown)
 
 
 class ErrorLogTests(unittest.TestCase):
@@ -255,16 +284,19 @@ class StartAndMainTests(unittest.TestCase):
 
 class PdfGenerationTests(unittest.TestCase):
     def test_document_does_not_require_unused_lastpage_package(self):
-        poems = [app.Poem("", "Poem", "Text")]
+        poems = [app.Poem("", "Poem", "Text", date="27.11.2026")]
         document = app.create_latex_doc(poems, author_name="Author")
+        latex = document.dumps()
 
-        self.assertNotIn("lastpage", document.dumps())
+        self.assertNotIn("lastpage", latex)
+        self.assertIn(r"\textit{27.11.2026}", latex)
+        self.assertIn(r"\centering", latex)
 
     @unittest.skipUnless(shutil.which("pdflatex"), "pdflatex is required")
     def test_creates_real_pdf_from_poems(self):
         poems = [
-            app.Poem("", "Poem 0", "First poem"),
-            app.Poem("", "Poem 1", "Second poem"),
+            app.Poem("", "Poem 0", "First poem", date="01.01.2026"),
+            app.Poem("", "Poem 1", "Second poem", date="02.01.2026"),
             app.Poem("", "Empty", ""),
         ]
         with tempfile.TemporaryDirectory() as directory:
@@ -507,8 +539,10 @@ class HandlerTests(unittest.TestCase):
         response = FakeResponse(
             text=(
                 '<html><h1>Test Author</h1>'
-                '<a class="poemlink" href="/poem/0">Poem 0</a>'
-                '<a class="poemlink" href="/poem/1">Poem 1</a>'
+                '<a class="poemlink" href="/poem/0">Poem 0</a> '
+                '<small>- жанр, 01.02.2024 10:00</small>'
+                '<a class="poemlink" href="/poem/1">Poem 1</a> '
+                '<small>- жанр, 02.02.2024 11:00</small>'
                 "</html>"
             )
         )
@@ -541,6 +575,7 @@ class HandlerTests(unittest.TestCase):
         )
         self.assertEqual([row["title"] for row in rows], ["Poem 0", "Poem 1"])
         self.assertEqual([row["poem"] for row in rows], ["Text 0", "Text 1"])
+        self.assertEqual([row["date"] for row in rows], ["01.02.2024", "02.02.2024"])
 
     def test_csv_document_generates_pdf_once(self):
         self._patch_common()

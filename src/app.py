@@ -15,6 +15,7 @@ from pylatex import (
     PageStyle,
     Foot,
 )
+from pylatex.utils import italic
 
 import csv
 import re
@@ -43,6 +44,7 @@ class Poem:
     url: str
     title: str
     poem: str = ""
+    date: str = ""
 
 
 def read_poems_csv(path: str) -> list[Poem]:
@@ -55,6 +57,7 @@ def read_poems_csv(path: str) -> list[Poem]:
                 url=row.get("url") or "",
                 title=row.get("title") or "",
                 poem=row.get("poem") or "",
+                date=row.get("date") or "",
             )
             for row in reader
         ]
@@ -62,10 +65,15 @@ def read_poems_csv(path: str) -> list[Poem]:
 
 def write_poems_csv(poems: list[Poem], path: str) -> None:
     with open(path, "w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=["url", "title", "poem"])
+        writer = csv.DictWriter(f, fieldnames=["url", "title", "date", "poem"])
         writer.writeheader()
         writer.writerows(
-            {"url": poem.url, "title": poem.title, "poem": poem.poem}
+            {
+                "url": poem.url,
+                "title": poem.title,
+                "date": poem.date,
+                "poem": poem.poem,
+            }
             for poem in poems
         )
 
@@ -79,7 +87,10 @@ def safe_author_name(value: str) -> str:
 def make_markdown(poems: list[Poem], header: str, author_url: str):
     md_texts: list[str] = [f"# {header}", f"\n{author_url}\n"]
     for poem in poems:
-        md_texts.extend([f"\n## {poem.title}", "\n", poem.poem])
+        md_texts.extend([f"\n## {poem.title}", "\n\n"])
+        if poem.date:
+            md_texts.extend([f"*{poem.date}*", "\n\n"])
+        md_texts.append(poem.poem)
     return md_texts
 
 
@@ -161,6 +172,16 @@ def get_url(
 def parse_books(html: str) -> list:
     parsed = BeautifulSoup(html, "html.parser")
     return parsed.find_all(name="a", attrs={"class": "poemlink"})
+
+
+def extract_book_date(book) -> str:
+    metadata = book.find_next_sibling("small")
+    if metadata is None and book.parent is not None:
+        metadata = book.parent.find("small")
+    if metadata is None:
+        return ""
+    match = re.search(r"\b(\d{2}\.\d{2}\.\d{4})\b", metadata.get_text(" ", strip=True))
+    return match.group(1) if match else ""
 
 
 def get_books(
@@ -259,7 +280,7 @@ def create_latex_doc(
     date = datetime.date.today()
     year = date.strftime("%Y")
 
-    def add_poem(poem_title, poem_text):
+    def add_poem(poem_title, poem_text, poem_date=""):
         with doc.create(Subsection(poem_title, numbering=False, label=False)):
             doc.append(
                 Command(
@@ -267,6 +288,13 @@ def create_latex_doc(
                     arguments=["toc", "subsection", poem_title],
                 )
             )
+            if poem_date:
+                doc.append(Command("centering"))
+                doc.append(Command("small"))
+                doc.append(italic(poem_date))
+                doc.append(Command("par"))
+                doc.append(Command("normalsize"))
+                doc.append(Command("raggedright"))
             doc.append(poem_text)
 
     doc = Document(
@@ -344,7 +372,7 @@ def create_latex_doc(
         poem_text = re.sub(
             "-", "- ", poem.poem.strip()
         )  # добавляю пробелы после - чтобы не было ошибок
-        add_poem(poem.title, poem_text)
+        add_poem(poem.title, poem_text, poem.date)
 
     return doc
 
@@ -445,6 +473,8 @@ def export_author_files(
             mode="wt",
             encoding="utf-8",
         ) as f:
+            if poem.date:
+                f.write(f"{poem.date}\n\n")
             f.write(poem.poem)
 
     filename = os.path.join(BASE_DIR, file_base)
@@ -584,7 +614,11 @@ def default_mesage(message: Message):
         return
 
     book_rows = [
-        Poem(url=f"{URL}{book.get('href')}", title=book.text)
+        Poem(
+            url=f"{URL}{book.get('href')}",
+            title=book.text,
+            date=extract_book_date(book),
+        )
         for book in books
     ]
 
@@ -618,7 +652,7 @@ def default_mesage(message: Message):
     )
 
     poems = [
-        Poem(url=row.url, title=row.title, poem=text)
+        Poem(url=row.url, title=row.title, poem=text, date=row.date)
         for row, text in zip(book_rows, downloaded_texts)
     ]
     poems = filter_failures(poems, author_header, failures, message.chat.id)
